@@ -1,2 +1,140 @@
-# -phoros
-Python Based DAQ  Logger web viewer 
+# phoros
+
+Python data-acquisition logger with a live web dashboard.
+
+* **DAQ**: Keysight DAQ970A over Ethernet (PyVISA). NI cDAQ-9189 planned.
+* **Logger**: an independent background process. Logs continuously to HDF5
+  whether or not anyone has the dashboard open.
+* **Dashboard**: Dash + Plotly in the browser: live values, selectable graphs,
+  DAQ connection and recording status, recorded files.
+
+Status: first milestone (Phase 1 to 3 basics). Runs fully on the built-in
+simulated DAQ; **the DAQ970A driver has not yet been run against real
+hardware** (see "First run on the DAQ970A").
+
+## Architecture
+
+```
+            ┌────────────────────── phoros-logger (process 1) ─────────────────────┐
+ DAQ970A ◄──┤ driver ──► acquisition thread ──► 30 s ring buffer ──► HTTP API :8765 ├──► phoros-dashboard
+ (LAN)      │  (PyVISA)      │                                                       │    (process 2, Dash :8050)
+            │                └──► queue ──► writer thread ──► HDF5 files (rotated)   │        ▲
+            └──────────────────────────────────────────────────────────────────────┘        │ browser
+```
+
+| Module | Job |
+| --- | --- |
+| `phoros/drivers/base.py` | `DaqDriver` interface: `connect / identify / configure / read / close` |
+| `phoros/drivers/keysight_daq970a.py` | DAQ970A over SCPI (raw socket 5025 or VXI-11) |
+| `phoros/drivers/simulated.py` | No-hardware driver for development, tests and demos |
+| `phoros/buffer.py` | Thread-safe circular buffer (last `buffer_seconds`) |
+| `phoros/storage.py` | HDF5 writer, time-based rotation, size/age retention |
+| `phoros/logger.py` | Logger process: acquisition, reconnect with backoff, writer |
+| `phoros/api.py` | Logger's local JSON API (`/status`, `/data`, `/files`, `/recording`) |
+| `phoros/dashboard/app.py` | Dash dashboard (only talks to the API, never to the DAQ) |
+| `phoros/probe.py` | One-shot hardware check for Phase 1 |
+
+Designed for the later phases:
+
+* **NI cDAQ-9189**: add `drivers/ni_cdaq.py` implementing `DaqDriver`, register
+  it in `drivers/__init__.py`, set `driver.type`. Channel `address` is a free
+  string so it can hold `cDAQ1Mod1/ai0`.
+* **PLC-triggered test recording (Phase 4)**: the ring buffer already holds the
+  30 s pre-trigger window; a trigger source will copy it into a test file and
+  keep writing for 30 s post-trigger.
+* **SQLite test history**: will index test files; the dashboard's file list is
+  where it will show up.
+* **50 channels**: storage is one `[N, C]` dataset, the buffer and API are
+  sized from the channel list.
+
+## Install
+
+Python 3.10+.
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (source .venv/bin/activate on Linux)
+pip install -e .[dev]
+```
+
+For the DAQ970A, install **Keysight IO Libraries Suite** (or NI-VISA). Without
+it PyVISA falls back to the pure-Python `pyvisa-py` backend, which also works
+for LAN sockets.
+
+## Run
+
+```bash
+copy config.example.toml config.toml   # then edit
+phoros-logger    -c config.toml        # terminal 1: keeps running
+phoros-dashboard -c config.toml        # terminal 2
+```
+
+Open <http://127.0.0.1:8050>. Close the browser or stop the dashboard at any
+time: the logger keeps acquiring and writing. With `driver.type = "simulated"`
+(the default in the example config) everything runs without hardware.
+
+To view the dashboard from other PCs set `[dashboard] host = "0.0.0.0"`. The
+dashboard and API have no login, so do this only on a trusted network.
+
+## First run on the DAQ970A
+
+1. Set the instrument's IP (Utility ▸ I/O ▸ LAN) and check you can ping it.
+2. In `config.toml`: `type = "daq970a"`, `resource = "TCPIP0::<ip>::5025::SOCKET"`,
+   and the five channels you have wired.
+3. Run the probe; it identifies the modules, configures the channels and
+   prints a few scans without logging anything:
+
+   ```bash
+   phoros-probe -c config.toml --scans 10
+   ```
+
+4. Then start `phoros-logger`.
+
+SCPI details written from the documentation but **not yet verified on a
+real unit** (marked `VERIFY` in `keysight_daq970a.py`):
+
+* `SYST:CTYP? <slot>` reply format, and how an empty slot answers.
+* `FORM:READ:UNIT/CHAN/TIME/ALAR OFF` so `READ?` returns bare numbers.
+* `READ?` returns all scan-list channels in ascending channel order on one line.
+* Scan time per `READ?` at NPLC 1 (sets the reachable `sample_rate_hz`; the
+  status line shows "overruns" if the DAQ is slower than requested).
+
+## Data files
+
+`data/phoros_YYYYmmdd_HHMMSS.h5`, a new file every `rotate_minutes`.
+
+* `/time`: float64 UNIX seconds
+* `/values`: float32 `[N, channels]`, NaN for overload/invalid
+* attributes: channel names, units, addresses, functions, instrument identity (JSON)
+
+```python
+from phoros.storage import read_file
+d = read_file("data/phoros_20261216_120000.h5")
+d["time"], d["values"], d["channel_names"]
+```
+
+The file being written can be opened read-only at the same time
+(`h5py.File(path, "r", swmr=True)`). Oldest files are deleted when the folder
+passes `max_total_gb` or files pass `max_age_days`.
+
+## Unattended operation
+
+The logger reconnects by itself (exponential backoff up to
+`reconnect_max_s`) after a LAN drop or DAQ power cycle, and flushes to disk
+every `flush_seconds`. To start it at boot, run `phoros-logger -c <path>` as a
+Windows service (e.g. with NSSM or Task Scheduler "At startup") or a systemd
+unit on Linux.
+
+## Tests
+
+```bash
+pytest
+```
+
+Covers config, buffer, HDF5 write/rotation/retention, the DAQ970A driver
+against a fake VISA instrument, and the logger end to end on the simulated DAQ
+(including link drop and reconnect).
+
+## License
+
+GPL-3.0, see `LICENSE`.

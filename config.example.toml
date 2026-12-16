@@ -1,0 +1,71 @@
+# phoros configuration. Copy to config.toml and edit.
+# Both the logger and the dashboard read this file.
+
+[driver]
+# "daq970a" for the Keysight DAQ970A, "simulated" to run without hardware.
+type = "simulated"
+# VISA resource of the DAQ970A over Ethernet (raw SCPI socket, port 5025).
+# VXI-11 also works: "TCPIP0::192.168.1.50::inst0::INSTR"
+resource = "TCPIP0::192.168.1.50::5025::SOCKET"
+timeout_ms = 5000
+# Integration time in power-line cycles. Lower = faster scans, more noise.
+nplc = 1.0
+
+[acquisition]
+sample_rate_hz = 2.0      # scans per second (all channels per scan)
+buffer_seconds = 30.0     # in-memory circular buffer length
+reconnect_initial_s = 1.0
+reconnect_max_s = 30.0
+
+[storage]
+directory = "data"
+file_prefix = "phoros"
+rotate_minutes = 60       # start a new HDF5 file this often
+flush_seconds = 1.0       # max data lost on power failure
+record_on_start = true
+max_total_gb = 20         # delete oldest files above this (0 = off)
+max_age_days = 0          # delete files older than this (0 = off)
+
+[api]
+# The logger's local status/data API, used by the dashboard.
+host = "127.0.0.1"
+port = 8765
+
+[dashboard]
+host = "127.0.0.1"        # use "0.0.0.0" to view from other PCs on the network
+port = 8050
+refresh_ms = 1000
+
+# Five channels on the module in slot 1. "function" is the SCPI measurement:
+# VOLT:DC, VOLT:AC, RES, FRES, CURR:DC, CURR:AC, FREQ, TEMP.
+# For TEMP set options, e.g. { transducer = "TC", type = "K" }.
+[[channels]]
+address = "101"
+name = "CH1"
+function = "VOLT:DC"
+units = "V"
+
+[[channels]]
+address = "102"
+name = "CH2"
+function = "VOLT:DC"
+units = "V"
+
+[[channels]]
+address = "103"
+name = "CH3"
+function = "VOLT:DC"
+units = "V"
+
+[[channels]]
+address = "104"
+name = "CH4"
+function = "VOLT:DC"
+units = "V"
+
+[[channels]]
+address = "105"
+name = "Temp1"
+function = "TEMP"
+units = "degC"
+options = { transducer = "TC", type = "K" }
