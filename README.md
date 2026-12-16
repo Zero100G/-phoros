@@ -61,6 +61,16 @@ For the DAQ970A, install **Keysight IO Libraries Suite** (or NI-VISA). Without
 it PyVISA falls back to the pure-Python `pyvisa-py` backend, which also works
 for LAN sockets.
 
+## Quick start on Windows
+
+Double-click **`start.bat`**. On first run it creates `.venv`, installs
+phoros and copies `config.example.toml` to `config.toml` (simulated DAQ).
+It then opens two windows, "phoros logger" and "phoros dashboard", and your
+browser at <http://127.0.0.1:8050>. Close the logger window to stop logging.
+
+To use the DAQ970A, edit `config.toml` (see "First run on the DAQ970A") and
+run `start.bat` again.
+
 ## Run
 
 ```bash
