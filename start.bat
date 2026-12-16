@@ -1,24 +1,33 @@
 @echo off
 rem phoros launcher: double-click to start the logger and the dashboard.
-rem First run: creates .venv, installs phoros and makes config.toml from the example.
+rem Uses ..\.venv if it exists, otherwise creates .venv here. Makes config.toml on first run.
 setlocal
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 
-if not exist ".venv\Scripts\python.exe" (
-    echo First run: creating Python environment...
-    python -m venv .venv || goto :nopython
+rem Which Python to use, in order:
+rem   1. PHOROS_PYTHON, if set (full path to python.exe)
+rem   2. a .venv in the folder above this one (a shared venv for several projects)
+rem   3. .venv in this folder, created on first run
+set "PY="
+if defined PHOROS_PYTHON set "PY=%PHOROS_PYTHON%"
+if not defined PY if exist "%~dp0..\.venv\Scripts\python.exe" set "PY=%~dp0..\.venv\Scripts\python.exe"
+if not defined PY (
+    if not exist ".venv\Scripts\python.exe" (
+        echo First run: creating Python environment...
+        python -m venv .venv || goto :nopython
+    )
+    set "PY=%~dp0.venv\Scripts\python.exe"
 )
+echo Using Python: %PY%
 
-rem Install (or repair) phoros and its dependencies if they are missing,
-rem e.g. after an interrupted first run.
-".venv\Scripts\python.exe" -c "import phoros, numpy, h5py, pyvisa, dash" >nul 2>&1
+rem Install the dependencies only if one is missing (phoros itself runs from src).
+"%PY%" -c "import numpy, h5py, pyvisa, dash, plotly" >nul 2>&1
 if errorlevel 1 (
-    echo Installing phoros and its dependencies, this takes a minute...
-    ".venv\Scripts\python.exe" -m pip install --upgrade pip
-    ".venv\Scripts\python.exe" -m pip install -e . || goto :failed
-    ".venv\Scripts\python.exe" -c "import phoros" || goto :failed
+    echo Installing missing dependencies, this takes a minute...
+    "%PY%" -m pip install -e . || goto :failed
 )
+"%PY%" -c "import phoros" || goto :failed
 
 if not exist "config.toml" (
     copy /y config.example.toml config.toml >nul
@@ -27,11 +36,11 @@ if not exist "config.toml" (
 )
 
 echo Starting logger...
-start "phoros logger" cmd /k ".venv\Scripts\python.exe -m phoros.logger -c config.toml"
+start "phoros logger" cmd /k ""%PY%" -m phoros.logger -c config.toml"
 timeout /t 3 /nobreak >nul
 
 echo Starting dashboard...
-start "phoros dashboard" cmd /k ".venv\Scripts\python.exe -m phoros.dashboard.app -c config.toml"
+start "phoros dashboard" cmd /k ""%PY%" -m phoros.dashboard.app -c config.toml"
 timeout /t 5 /nobreak >nul
 
 start "" http://127.0.0.1:8050
