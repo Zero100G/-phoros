@@ -3,12 +3,21 @@ rem phoros launcher: double-click to start the logger and the dashboard.
 rem First run: creates .venv, installs phoros and makes config.toml from the example.
 setlocal
 cd /d "%~dp0"
+set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 
 if not exist ".venv\Scripts\python.exe" (
-    echo First run: setting up Python environment, this takes a minute...
+    echo First run: creating Python environment...
     python -m venv .venv || goto :nopython
+)
+
+rem Install (or repair) phoros and its dependencies if they are missing,
+rem e.g. after an interrupted first run.
+".venv\Scripts\python.exe" -c "import phoros, numpy, h5py, pyvisa, dash" >nul 2>&1
+if errorlevel 1 (
+    echo Installing phoros and its dependencies, this takes a minute...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip
     ".venv\Scripts\python.exe" -m pip install -e . || goto :failed
+    ".venv\Scripts\python.exe" -c "import phoros" || goto :failed
 )
 
 if not exist "config.toml" (
