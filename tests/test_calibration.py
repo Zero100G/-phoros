@@ -87,6 +87,14 @@ def test_csv_round_trip():
     assert again["CH1"].get("A").points == ch.get("A").points
 
 
+def test_csv_name_only_row():
+    chans, _ = parse_csv("channel,calibration,raw,reference,units,label\nCH2,,,,mm,Stroke\n", NAMES)
+    assert chans["CH2"].label == "Stroke" and chans["CH2"].units == "mm"
+    assert not chans["CH2"].calibrations
+    again, _ = parse_csv(to_csv(chans), NAMES)
+    assert again["CH2"].label == "Stroke"
+
+
 def test_csv_needs_columns():
     with pytest.raises(CalibrationError, match="missing reference"):
         parse_csv("channel,calibration,raw\nCH1,A,1\n", NAMES)
@@ -128,3 +136,16 @@ def test_broken_file_does_not_stop_logging(tmp_path):
     s = CalibrationStore(path, NAMES)
     assert "cannot load" in s.load_error
     assert s.arrays()[0].tolist() == [1, 1]
+
+
+def test_channel_labels():
+    d = {"channels": {"CH1": {"label": "  Inlet   pressure "}}}
+    chans, _ = parse_document(d, NAMES)
+    assert chans["CH1"].label == "Inlet pressure"
+    with pytest.raises(CalibrationError, match="both be called 'CH2'"):
+        parse_document({"channels": {"CH1": {"label": "CH2"}}}, NAMES)
+    with pytest.raises(CalibrationError, match="both be called"):
+        parse_document({"channels": {"CH1": {"label": "A"}, "CH2": {"label": "a"}}}, NAMES)
+    s = CalibrationStore(None, NAMES)
+    s.replace(d)
+    assert s.labels() == ["Inlet pressure", "CH2"]

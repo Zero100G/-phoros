@@ -5,7 +5,7 @@ File layout (one file per ``rotate_minutes``)::
     /time      float64 [N]      UNIX time, seconds
     /values    float32 [N, C]   one column per channel, calibrated (NaN = overload/invalid)
     /raw       float32 [N, C]   the same readings before calibration
-    attrs:     channel_names, channel_units, channel_raw_units, channel_addresses,
+    attrs:     channel_names, channel_labels (names shown on the dashboard), channel_units, channel_raw_units, channel_addresses,
                channel_functions, instrument (JSON), calibration (JSON: per
                channel active calibration name, gain, offset; and the whole
                calibration document), created, phoros_version
@@ -54,6 +54,7 @@ class Hdf5Writer:
         self.path: Path | None = None
         self.instrument: dict = {}
         self.units: list[str] | None = None  # None = configured units
+        self.labels: list[str] | None = None  # None = configured names
         self.calibration: dict = {}
         self.rows_written = 0  # in current file
 
@@ -79,6 +80,7 @@ class Hdf5Writer:
                 fillvalue=np.nan,
             )
         f.attrs["channel_names"] = [c.name for c in self.channels]
+        f.attrs["channel_labels"] = list(self.labels or [c.name for c in self.channels])
         f.attrs["channel_units"] = list(self.units or [c.units for c in self.channels])
         f.attrs["channel_raw_units"] = [c.units for c in self.channels]
         f.attrs["calibration"] = json.dumps(self.calibration)
@@ -176,6 +178,7 @@ def read_file(path: str | Path) -> dict:
             "raw": f["raw"][:] if "raw" in f else f["values"][:],
             "channel_names": [str(s) for s in f.attrs["channel_names"]],
             "channel_units": [str(s) for s in f.attrs["channel_units"]],
+            "channel_labels": [str(s) for s in f.attrs.get("channel_labels", f.attrs["channel_names"])],
             "calibration": json.loads(f.attrs.get("calibration", "{}")),
             "instrument": json.loads(f.attrs["instrument"]),
         }

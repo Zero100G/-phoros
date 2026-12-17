@@ -110,7 +110,7 @@ def put(svc, path, body):
 
 
 CAL = {"format": "phoros-calibration", "channels": {"CH1": {
-    "units": "bar", "active": "A",
+    "units": "bar", "label": "Inlet pressure", "active": "A",
     "calibrations": [{"name": "A", "points": [[0, 1], [1, 3]]}]}}}
 
 
@@ -140,6 +140,7 @@ def test_calibration_applied_and_recorded(cfg, mode):
         assert wait_for(lambda: svc.samples > n + 20)
         st = get(svc, "/status")
         assert st["channels"][0]["units"] == "bar" and st["channels"][0]["raw_units"] == "V"
+        assert st["channels"][0]["label"] == "Inlet pressure" and st["channels"][1]["label"] == "CH2"
         assert st["latest_values"][0] == pytest.approx(2 * st["latest_raw"][0] + 1, abs=1e-6)
         assert st["latest_values"][1] == pytest.approx(st["latest_raw"][1])
         _check_calibrated(svc)
@@ -159,6 +160,7 @@ def test_calibration_applied_and_recorded(cfg, mode):
     assert len(files) >= 2
     d = read_file(files[-1].path)
     assert d["channel_units"][0] == "bar"
+    assert d["channel_labels"][:2] == ["Inlet pressure", "CH2"] and d["channel_names"][0] == "CH1"
     assert d["calibration"]["channels"]["CH1"]["gain"] == pytest.approx(2)
     np.testing.assert_allclose(d["values"][:, 0], 2 * d["raw"][:, 0] + 1, atol=1e-4)
     first = read_file(files[0].path)

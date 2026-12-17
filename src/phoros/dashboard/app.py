@@ -219,7 +219,7 @@ def create_app(cfg: Config) -> Dash:
             when = datetime.fromtimestamp(st["last_error_time"]).strftime("%H:%M:%S")
             lines.append(html.Div(f"Last error ({when}): {st['last_error']}", className="err"))
         fresh = age is not None and age < max(5.0, 3.0 / st["sample_rate_hz"])
-        return conn, rec, btn, lines, _cards(st["latest_values"] if fresh else None, _units(st))
+        return conn, rec, btn, lines, _cards(st["latest_values"] if fresh else None, _units(st), _labels(st))
 
     def _units(st) -> dict[str, str]:
         """Channel units: calibrated units from the logger, else the config's."""
@@ -229,15 +229,24 @@ def create_app(cfg: Config) -> Dash:
                 units[ch["name"]] = ch["units"]
         return units
 
-    def _cards(values, units=None):
+    def _labels(st) -> dict[str, str]:
+        """Channel names as shown: the name set on the Calibration page, else the config's."""
+        shown = {n: n for n in names}
+        for ch in (st or {}).get("channels") or []:
+            if ch.get("name") in shown and ch.get("label"):
+                shown[ch["name"]] = ch["label"]
+        return shown
+
+    def _cards(values, units=None, shown=None):
         units = units or _units(None)
+        shown = shown or _labels(None)
         out = []
         for i, c in enumerate(cfg.channels):
             v = values[i] if values else None
             out.append(html.Div(className="card", children=[
                 html.Div(className="name", children=[
                     html.Span(className="swatch", style={"background": colors[c.name]}),
-                    f"{c.name} · {c.address}",
+                    f"{shown[c.name]} · {c.address}",
                 ]),
                 html.Div(className="value", children=[_fmt(v), html.Span(units[c.name], className="unit")]),
             ]))
@@ -257,15 +266,16 @@ def create_app(cfg: Config) -> Dash:
             data = {"time": [], "channels": {}}
         t = [datetime.fromtimestamp(x) for x in data["time"]]
         units = _units(st)
+        label = _labels(st)
         shown = [n for n in names if n in (selected or [])]  # config order: colours never shift
         # One y-axis per unit: volts and degC never share a scale.
         groups = list(dict.fromkeys(units[n] for n in shown)) or [""]
         fig = make_subplots(rows=len(groups), cols=1, shared_xaxes=True, vertical_spacing=0.06)
         for name in shown:
             fig.add_trace(go.Scatter(
-                x=t, y=data["channels"].get(name, []), name=f"{name} [{units[name]}]",
+                x=t, y=data["channels"].get(name, []), name=f"{label[name]} [{units[name]}]",
                 mode="lines", line={"width": 2, "color": colors[name]},
-                hovertemplate="%{y:.6g} " + units[name] + "<extra>" + name + "</extra>",
+                hovertemplate="%{y:.6g} " + units[name] + "<extra>" + label[name] + "</extra>",
             ), row=groups.index(units[name]) + 1, col=1)
         for i, unit in enumerate(groups, start=1):
             fig.update_yaxes(title_text=unit, gridcolor="#eeeeee", zeroline=False, row=i, col=1)
@@ -279,6 +289,14 @@ def create_app(cfg: Config) -> Dash:
             legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 0},
         )
         return fig
+
+    @app.callback(
+        Output("chan-select", "options"),
+        Input("status", "data"), State("chan-select", "options"),
+    )
+    def channel_options(st, current):
+        opts = [{"label": v, "value": k} for k, v in _labels(st).items()]
+        return no_update if opts == current else opts
 
     @app.callback(Output("files", "children"), Input("slow-tick", "n_intervals"))
     def render_files(_):

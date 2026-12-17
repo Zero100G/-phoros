@@ -130,12 +130,15 @@ through with **Prev** / **Next**.
   **Save** stores the points; **Save & use** also applies it; **Stop using**
   returns the channel to raw readings.
 * **Live reading**: raw and calibrated values side by side.
-* **Units**: **Read from DAQ** shows the function, measurement units and
-  scaling the instrument reports; **Set units** gives the channel its
-  calibrated units (e.g. `bar`), used on both pages and in the HDF5 files.
+* **Channel name and units**: give the channel a name (e.g. `Inlet
+  pressure`) and its calibrated units (e.g. `bar`), used on both pages and in
+  the HDF5 files (`channel_labels`, `channel_units`). The config.toml name
+  stays the channel's fixed key. **Read units from DAQ** shows the function,
+  measurement units and scaling the instrument reports.
 * **Calibration file**: upload a `.json` (as downloaded) or a `.csv`
-  (`channel,calibration,raw,reference,units`, one row per point; channel by
-  name or address like `101`), or download all channels' calibrations.
+  (`channel,calibration,raw,reference,units,label`, one row per point; a row
+  with only channel, units and label just names the channel; channel by
+  config name or address like `101`), or download all channels' calibrations.
 
 Everything is saved by the logger to `calibrations.json` (setting
 `[calibration] file`) and survives restarts. `[calibration] apply` chooses

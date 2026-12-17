@@ -81,6 +81,7 @@ class LoggerService:
         self.units = self.cal.units([c.units for c in cfg.channels])
         self.calibration_error = self.cal.load_error
         self.writer.units = list(self.units)
+        self.writer.labels = self.cal.labels()
         self.writer.calibration = self._applied_info()
         if self.calibration_error:
             log.warning("calibration: %s", self.calibration_error)
@@ -286,7 +287,7 @@ class LoggerService:
         for e in errors:
             self._error(f"DAQ scaling: {e}")
         info = self._applied_info()
-        if changed or info["units"] != self.writer.units:
+        if changed or info["units"] != self.writer.units or info["labels"] != self.writer.labels:
             self._enqueue((ROTATE, info))
 
     def _applied_info(self) -> dict:
@@ -295,6 +296,7 @@ class LoggerService:
         return {
             "apply": self.cal_mode,
             "units": list(self.units),
+            "labels": self.cal.labels(),
             "channels": {
                 c.name: {
                     "active": chans[c.name].active if c.name in chans else "",
@@ -367,6 +369,7 @@ class LoggerService:
                 rows = []
                 self.writer.close()  # the next row opens a file with the new calibration
                 self.writer.units = item[1]["units"]
+                self.writer.labels = item[1]["labels"]
                 self.writer.calibration = item[1]
             else:
                 rows.append(item)
@@ -392,6 +395,7 @@ class LoggerService:
         latest = self.buffer.latest()
         latest_raw = self.raw_buffer.latest()
         chans = self.cal.channels
+        shown = self.cal.labels()
         with self._lock:
             return {
                 "version": __version__,
@@ -401,7 +405,7 @@ class LoggerService:
                 "resource": self.cfg.driver.resource if self.cfg.driver.type != "simulated" else "",
                 "instrument": self.instrument,
                 "channels": [
-                    {"name": c.name, "address": c.address, "function": c.function,
+                    {"name": c.name, "label": shown[i], "address": c.address, "function": c.function,
                      "units": self.units[i], "raw_units": c.units,
                      "calibration": chans[c.name].active if c.name in chans else "",
                      "gain": float(self._gain[i]), "offset": float(self._offset[i])}

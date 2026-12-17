@@ -7,8 +7,9 @@ Mx+B scaling (``"daq"``). Either way the logger keeps both the raw and the
 calibrated value, so the dashboard can show them side by side.
 
 Each channel can also carry a units override (for example ``bar`` for a
-pressure transducer read in volts): that becomes the channel's displayed and
-logged unit.
+pressure transducer read in volts), which becomes the channel's displayed and
+logged unit, and a ``label``: the name people see (for example ``Inlet
+pressure``). The channel's ``name`` in config.toml stays its fixed key.
 
 The calibration document is plain JSON, and is also the file format for
 upload and download::
@@ -17,6 +18,7 @@ upload and download::
       "format": "phoros-calibration", "version": 1,
       "channels": {
         "CH1": {
+          "label": "Inlet pressure",
           "units": "bar",
           "active": "Bench 2026-12-17",
           "calibrations": [
@@ -30,8 +32,8 @@ upload and download::
 
 ``gain`` and ``offset`` are written for people reading the file; on import
 they are always recomputed from the points. A CSV with the columns
-``channel, calibration, raw, reference`` (and optionally ``units``) can be
-imported too.
+``channel, calibration, raw, reference`` (and optionally ``units`` and
+``label``) can be imported too.
 """
 
 from __future__ import annotations
@@ -139,6 +141,7 @@ class Calibration:
 @dataclass
 class ChannelCal:
     units: str = ""  # "" = use the channel's configured units
+    label: str = ""  # "" = use the channel's configured name
     active: str = ""  # "" = no calibration applied
     calibrations: list[Calibration] = field(default_factory=list)
 
@@ -151,7 +154,7 @@ class ChannelCal:
 
     def as_dict(self) -> dict:
         return {
-            "units": self.units, "active": self.active,
+            "label": self.label, "units": self.units, "active": self.active,
             "calibrations": [c.as_dict() for c in self.calibrations],
         }
 
@@ -171,6 +174,15 @@ def _clean_units(units: Any) -> str:
         raise CalibrationError(f"units {s!r} are longer than {MAX_UNITS} characters")
     if any(ch in s for ch in "\"'\n\r"):
         raise CalibrationError(f"units {s!r} may not contain quotes or line breaks")
+    return s
+
+
+def _clean_label(label: Any) -> str:
+    s = " ".join(str(label or "").split())
+    if len(s) > MAX_NAME:
+        raise CalibrationError(f"channel name {s[:20]!r}... is longer than {MAX_NAME} characters")
+    if any(ch in s for ch in "\"'"):
+        raise CalibrationError(f"channel name {s!r} may not contain quotes")
     return s
 
 
@@ -214,7 +226,8 @@ def parse_channel(d: Any, channel: str) -> ChannelCal:
     active = str(d.get("active") or "").strip()
     if active and active not in names:
         raise CalibrationError(f"{channel}: active calibration {active!r} does not exist")
-    return ChannelCal(units=_clean_units(d.get("units")), active=active, calibrations=cals)
+    return ChannelCal(units=_clean_units(d.get("units")), active=active, calibrations=cals,
+                      label=_clean_label(d.get("label")))
 
 
 def parse_document(data: Any, channel_names: list[str], addresses: dict[str, str] | None = None,
@@ -243,12 +256,27 @@ def parse_document(data: Any, channel_names: list[str], addresses: dict[str, str
             warnings.append(msg + ": skipped")
             continue
         out[name] = parse_channel(value, name)
+    check_labels(out, channel_names)
     return out, warnings
+
+
+def labels(channels: dict[str, ChannelCal], channel_names: list[str]) -> list[str]:
+    return [(channels[n].label if n in channels else "") or n for n in channel_names]
+
+
+def check_labels(channels: dict[str, ChannelCal], channel_names: list[str]) -> None:
+    """Shown channel names must be unique, or nobody can tell channels apart."""
+    seen: dict[str, str] = {}
+    for key, shown in zip(channel_names, labels(channels, channel_names)):
+        other = seen.get(shown.casefold())
+        if other:
+            raise CalibrationError(f"two channels would both be called {shown!r} ({other} and {key})")
+        seen[shown.casefold()] = key
 
 
 def parse_csv(text: str, channel_names: list[str], addresses: dict[str, str] | None = None
               ) -> tuple[dict[str, ChannelCal], list[str]]:
-    """Read ``channel,calibration,raw,reference[,units]`` rows (header required)."""
+    """Read ``channel,calibration,raw,reference[,units][,label]`` rows (header required)."""
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     fields = {(f or "").strip().lower(): f for f in reader.fieldnames or []}
     need = ["channel", "calibration", "raw", "reference"]
@@ -259,13 +287,16 @@ def parse_csv(text: str, channel_names: list[str], addresses: dict[str, str] | N
     chans: dict[str, dict] = {}
     for i, row in enumerate(reader, start=2):
         get = lambda k: (row.get(fields[k]) or "").strip() if k in fields else ""  # noqa: E731
-        if not any(get(k) for k in need):
+        if not get("channel"):
             continue
         key = get("channel")
         key = key if key in channel_names else by_addr.get(key, key)
-        ch = chans.setdefault(key, {"units": "", "calibrations": {}})
-        if get("units"):
-            ch["units"] = get("units")
+        ch = chans.setdefault(key, {"units": "", "label": "", "calibrations": {}})
+        for k in ("units", "label"):
+            if get(k):
+                ch[k] = get(k)
+        if not get("calibration"):
+            continue  # a row that only sets units or name
         cal = ch["calibrations"].setdefault(get("calibration"), [])
         try:
             cal.append([float(get("raw")), float(get("reference"))])
@@ -274,6 +305,7 @@ def parse_csv(text: str, channel_names: list[str], addresses: dict[str, str] | N
     doc = {"channels": {
         ch: {
             "units": d["units"],
+            "label": d["label"],
             "active": next(iter(d["calibrations"]), ""),
             "calibrations": [{"name": n, "points": p} for n, p in d["calibrations"].items()],
         } for ch, d in chans.items()
@@ -284,11 +316,13 @@ def parse_csv(text: str, channel_names: list[str], addresses: dict[str, str] | N
 def to_csv(channels: dict[str, ChannelCal]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(["channel", "calibration", "raw", "reference", "units"])
+    w.writerow(["channel", "calibration", "raw", "reference", "units", "label"])
     for name, ch in channels.items():
+        if not ch.calibrations:
+            w.writerow([name, "", "", "", ch.units, ch.label])
         for cal in ch.calibrations:
             for r, y in cal.points:
-                w.writerow([name, cal.name, repr(r), repr(y), ch.units])
+                w.writerow([name, cal.name, repr(r), repr(y), ch.units, ch.label])
     return buf.getvalue()
 
 
@@ -298,13 +332,16 @@ def merge(base: dict[str, ChannelCal], incoming: dict[str, ChannelCal]) -> dict[
     Imported units replace the channel's units when given. The channel's
     active calibration changes only if the file names one.
     """
-    out = {k: ChannelCal(v.units, v.active, list(v.calibrations)) for k, v in base.items()}
+    out = {k: ChannelCal(units=v.units, label=v.label, active=v.active, calibrations=list(v.calibrations))
+           for k, v in base.items()}
     for name, new in incoming.items():
         cur = out.setdefault(name, ChannelCal())
         for cal in new.calibrations:
             cur.calibrations = [c for c in cur.calibrations if c.name != cal.name] + [cal]
         if new.units:
             cur.units = new.units
+        if new.label:
+            cur.label = new.label
         if new.active:
             cur.active = new.active
     return out
@@ -375,6 +412,10 @@ class CalibrationStore:
                 (self._channels.get(n).units if n in self._channels else "") or u
                 for n, u in zip(self.names, configured)
             ]
+
+    def labels(self) -> list[str]:
+        with self._lock:
+            return labels(self._channels, self.names)
 
     def arrays(self) -> tuple[np.ndarray, np.ndarray]:
         gain = np.ones(len(self.names))

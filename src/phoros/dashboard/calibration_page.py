@@ -8,7 +8,7 @@ One channel at a time (pick it or step with Prev/Next). For that channel:
 * the straight-line fit y = M*x + c, its quality, the SCPI the DAQ970A gets,
   and a plot of the points and the line;
 * several named calibrations per channel, one of them in use;
-* the channel's units: what the DAQ reports, and what they should be;
+* the channel's name and units: what the DAQ reports, and what they should be;
 * upload or download every channel's calibrations and units as a file.
 
 Like the rest of the dashboard it never talks to the DAQ: every change goes to
@@ -34,6 +34,7 @@ from ..calibration import (
     ChannelCal,
     document,
     fit_points,
+    labels,
     merge,
     parse_csv,
     parse_document,
@@ -185,26 +186,34 @@ def layout(cfg: Config):
                     ]),
                 ]),
                 html.Div(className="panel", children=[
-                    html.Strong("Units"),
-                    html.Div(id="cal-units-info", className="small"),
+                    html.Strong("Channel name and units"),
                     html.Div(className="row", children=[
-                        html.Button("Read from DAQ", id="cal-read-daq", className="rec", n_clicks=0),
+                        html.Label("Name", htmlFor="cal-label", className="small", style={"width": "44px"}),
+                        dcc.Input(id="cal-label", type="text", placeholder="e.g. Inlet pressure",
+                                  style={"flex": "1"}),
+                    ]),
+                    html.Div(className="row", children=[
+                        html.Label("Units", htmlFor="cal-units", className="small", style={"width": "44px"}),
+                        dcc.Input(id="cal-units", type="text", placeholder="e.g. bar, psi, mm",
+                                  style={"width": "120px"}),
+                        html.Button("Apply", id="cal-set-units", className="rec", n_clicks=0),
+                    ]),
+                    html.Div(id="cal-units-info", className="small", style={"marginTop": "8px"}),
+                    html.Div(className="row", children=[
+                        html.Button("Read units from DAQ", id="cal-read-daq", className="rec", n_clicks=0),
                     ]),
                     html.Div(id="cal-daq-setup", className="small"),
-                    html.Div(className="row", children=[
-                        dcc.Input(id="cal-units", type="text", placeholder="e.g. bar, psi, mm",
-                                  style={"width": "140px"}),
-                        html.Button("Set units", id="cal-set-units", className="rec", n_clicks=0),
-                    ]),
-                    html.Div(className="small", children=(
-                        "Leave empty to use the units in config.toml. With apply = \"daq\" the "
-                        "units are sent to the DAQ with the calibration.")),
+                    html.Div(className="small", style={"marginTop": "8px"}, children=(
+                        "Leave a box empty to use config.toml. The name shows on both pages and in "
+                        "the HDF5 files. With apply = \"daq\" the units are sent to the DAQ with "
+                        "the calibration.")),
                 ]),
                 html.Div(className="panel", children=[
                     html.Strong("Calibration file"),
                     html.Div(className="small", children=(
                         "Upload a phoros calibration .json (as downloaded here), or a .csv with "
-                        "columns channel, calibration, raw, reference, units. Uploaded "
+                        "columns channel, calibration, raw, reference, units, label (the "
+                        "channel name). Uploaded "
                         "calibrations are added; ones with the same name are replaced.")),
                     dcc.Upload(
                         id="cal-upload", multiple=False, accept=".json,.csv",
@@ -294,12 +303,12 @@ def register(app, cfg: Config, base: str) -> None:
         Input("cal-delete", "n_clicks"), Input("cal-set-units", "n_clicks"),
         Input("cal-upload", "contents"),
         State("cal-upload", "filename"), State("cal-chan", "value"), State("cal-name", "value"),
-        State("cal-save-name", "value"), State("cal-units", "value"),
+        State("cal-save-name", "value"), State("cal-units", "value"), State("cal-label", "value"),
         State({"type": "cal-raw", "row": ALL}, "value"), State({"type": "cal-ref", "row": ALL}, "value"),
         State("cal-doc", "data"),
     )
     def change_doc(path, _s, _u, _o, _d, _su, upload, filename, chan, selected, save_name,
-                   units, raws, refs, store):
+                   units, label, raws, refs, store):
         trig = ctx.triggered_id
         if trig == "url" or trig is None:
             if not visible(path):
@@ -350,7 +359,9 @@ def register(app, cfg: Config, base: str) -> None:
                 msg = f"Deleted {selected!r} from {chan}."
             elif trig == "cal-set-units":
                 ch.units = (units or "").strip()
-                msg = f"{chan} units set to {units_of(chans, chan)!r}."
+                label = " ".join((label or "").split())
+                ch.label = "" if label == chan else label
+                msg = f"{chan} is now called {ch.label or chan!r}, in {units_of(chans, chan)!r}."
             elif trig == "cal-upload":
                 if not upload:
                     return no_update, no_update
@@ -375,7 +386,7 @@ def register(app, cfg: Config, base: str) -> None:
             return no_update, html.Div(f"cannot read the file: {exc}", className="err")
 
         # Leave out channels with nothing in them.
-        chans = {k: v for k, v in chans.items() if v.calibrations or v.units or v.active}
+        chans = {k: v for k, v in chans.items() if v.calibrations or v.units or v.active or v.label}
         doc, err = _http(base, "/calibration", "PUT", document(chans))
         if err:
             return no_update, html.Div(err, className="err")
@@ -384,6 +395,7 @@ def register(app, cfg: Config, base: str) -> None:
     # -- the calibration chooser and units box follow the channel
     @app.callback(
         Output("cal-name", "options"), Output("cal-name", "value"), Output("cal-units", "value"),
+        Output("cal-label", "value"), Output("cal-chan", "options"),
         Output("cal-units-info", "children"), Output("cal-raw-head", "children"),
         Output("cal-ref-head", "children"), Output("cal-mode", "children"),
         Input("cal-doc", "data"), Input("cal-chan", "value"), State("cal-name", "value"),
@@ -402,11 +414,14 @@ def register(app, cfg: Config, base: str) -> None:
             value = current
         else:
             value = ch.active or (ch.calibrations[0].name if ch.calibrations else NEW)
-        info = [f"Raw units (config.toml): {raw_units(chan)}. ",
+        info = [f"In config.toml: name {chan}, units {raw_units(chan)}. ",
                 f"Calibrated units: {units_of(chans, chan)}."]
+        shown = labels(chans, names)
+        chan_opts = [{"label": f"{lab} · {c.address} · {c.function}" + (f" ({c.name})" if lab != c.name else ""),
+                      "value": c.name} for lab, c in zip(shown, cfg.channels)]
         where = ("applied by the DAQ (Mx+B scaling)" if mode == "daq"
                  else "applied by the logger; the DAQ sends raw readings")
-        return (opts, value, ch.units, info, f"Raw [{raw_units(chan)}]",
+        return (opts, value, ch.units, ch.label, chan_opts, info, f"Raw [{raw_units(chan)}]",
                 f"Reference [{units_of(chans, chan)}]", f"Calibration {where}.")
 
     # -- fill the points table: load, capture, clear
@@ -567,8 +582,9 @@ def register(app, cfg: Config, base: str) -> None:
                 html.Div(className="value", children=[_fmt(v, 6), html.Span(unit, className="unit")]),
             ])
 
-        cards = [card("Raw", raw, ch.get("raw_units", raw_units(chan))),
-                 card("Calibrated", cal, ch.get("units", raw_units(chan)))]
+        shown = ch.get("label") or chan
+        cards = [card(f"{shown} raw", raw, ch.get("raw_units", raw_units(chan))),
+                 card(f"{shown} calibrated", cal, ch.get("units", raw_units(chan)))]
         if not st or st.get("offline"):
             eq = html.Span(f"Logger offline at {base}.", className="err")
         elif ch.get("calibration"):
