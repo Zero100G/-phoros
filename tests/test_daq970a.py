@@ -145,3 +145,41 @@ def test_empty_slot_parsing():
     assert parse_ctype(2, "Keysight Technologies,0,0,0") is None
     assert parse_ctype(2, "0,0,0,0") is None
     assert parse_ctype(1, "Keysight Technologies,DAQM901A,MY1,1.0").model == "DAQM901A"
+
+
+def test_scaling_commands():
+    from phoros.drivers.keysight_daq970a import scaling_commands, scpi_units
+
+    assert scaling_commands("101", 2.5, -0.125, "bar") == [
+        "CALC:SCAL:GAIN 2.5,(@101)", "CALC:SCAL:OFFS -0.125,(@101)",
+        'CALC:SCAL:UNIT "bar",(@101)', "CALC:SCAL:STAT ON,(@101)",
+    ]
+    assert scpi_units('°C"x') == "Cx"
+    assert len(scpi_units("mbar")) <= 3
+
+
+def test_set_scaling_and_read_setup(fake):
+    inst = fake["inst"]
+    answers = {"SENS:FUNC? (@101)": '"VOLT"', "CALC:SCAL:STAT? (@101)": "1",
+               "CALC:SCAL:GAIN? (@101)": "+2.0E+00", "CALC:SCAL:OFFS? (@101)": "-1.0E+00",
+               "CALC:SCAL:UNIT? (@101)": '"bar"'}
+    orig = inst.query
+    inst.query = lambda cmd: answers.get(cmd) or orig(cmd)
+    d = make()
+    d.connect()
+    ch = ChannelConfig(address="101", name="c101")
+    d.set_scaling(ch, 2, -1, "bar")
+    assert "CALC:SCAL:STAT ON,(@101)" in inst.written
+    setup = d.read_channel_setup(ch)
+    assert setup == {"function": "VOLT", "units": "V",
+                     "scaling": {"state": True, "gain": 2.0, "offset": -1.0, "units": "bar"}}
+
+
+def test_rejected_scaling_raises(fake):
+    from phoros.drivers import DaqError
+
+    d = make()
+    d.connect()
+    fake["inst"].errors = ['-113,"Undefined header"']
+    with pytest.raises(DaqError, match="Undefined header"):
+        d.set_scaling(ChannelConfig(address="101", name="c101"), 2, 0, "x")

@@ -30,8 +30,10 @@ hardware** (see "First run on the DAQ970A").
 | `phoros/buffer.py` | Thread-safe circular buffer (last `buffer_seconds`) |
 | `phoros/storage.py` | HDF5 writer, time-based rotation, size/age retention |
 | `phoros/logger.py` | Logger process: acquisition, reconnect with backoff, writer |
-| `phoros/api.py` | Logger's local JSON API (`/status`, `/data`, `/files`, `/recording`) |
+| `phoros/api.py` | Logger's local JSON API (`/status`, `/data`, `/files`, `/recording`, `/calibration`, `/channel_setup`) |
+| `phoros/calibration.py` | Calibration points, M·x + c fit, named calibrations, units, JSON/CSV files |
 | `phoros/dashboard/app.py` | Dash dashboard (only talks to the API, never to the DAQ) |
+| `phoros/dashboard/calibration_page.py` | The dashboard's Calibration page |
 | `phoros/probe.py` | One-shot hardware check for Phase 1 |
 
 Designed for the later phases:
@@ -108,14 +110,60 @@ real unit** (marked `VERIFY` in `keysight_daq970a.py`):
 * `READ?` returns all scan-list channels in ascending channel order on one line.
 * Scan time per `READ?` at NPLC 1 (sets the reachable `sample_rate_hz`; the
   status line shows "overruns" if the DAQ is slower than requested).
+* Mx+B scaling (`CALC:SCAL:GAIN/OFFS/UNIT/STAT`), its unit-label length, the
+  sign of the offset, and the per-channel queries behind "Read from DAQ"
+  (`SENS:FUNC?`, `UNIT:TEMP?`, `CALC:SCAL:...?`). Check with
+  `phoros-probe -c config.toml --check-scaling`.
+
+## Calibration
+
+Open **Calibration** at the top right of the dashboard
+(<http://127.0.0.1:8050/calibration>). One channel at a time: pick it, or step
+through with **Prev** / **Next**.
+
+* **Points**: up to 10 rows of raw reading vs reference value. **Capture**
+  fills a row with the live raw reading averaged over the last few seconds;
+  you type the reference. The straight line y = M·x + c is fitted (least
+  squares) as you type, with R², each point's error, the plot of points and
+  line, and the DAQ970A commands it becomes.
+* **Calibrations**: each channel keeps any number of named calibrations.
+  **Save** stores the points; **Save & use** also applies it; **Stop using**
+  returns the channel to raw readings.
+* **Live reading**: raw and calibrated values side by side.
+* **Channel name and units**: give the channel a name (e.g. `Inlet
+  pressure`) and its calibrated units (e.g. `bar`), used on both pages and in
+  the HDF5 files (`channel_labels`, `channel_units`). The config.toml name
+  stays the channel's fixed key. **Read units from DAQ** shows the function,
+  measurement units and scaling the instrument reports.
+* **Calibration file**: upload a `.json` (as downloaded) or a `.csv`
+  (`channel,calibration,raw,reference,units,label`, one row per point; a row
+  with only channel, units and label just names the channel; channel by
+  config name or address like `101`), or download all channels' calibrations.
+
+Everything is saved by the logger to `calibrations.json` (setting
+`[calibration] file`) and survives restarts. `[calibration] apply` chooses
+where it is applied:
+
+* `"logger"` (default): the DAQ sends raw readings and the logger scales them.
+* `"daq"`: the logger sends gain, offset and units to the DAQ970A
+  (`CALC:SCAL:...`) and the DAQ returns calibrated readings. Not yet verified
+  on hardware.
+
+Either way the dashboard, the API and the HDF5 files have both the raw and
+the calibrated values.
 
 ## Data files
 
 `data/phoros_YYYYmmdd_HHMMSS.h5`, a new file every `rotate_minutes`.
 
 * `/time`: float64 UNIX seconds
-* `/values`: float32 `[N, channels]`, NaN for overload/invalid
-* attributes: channel names, units, addresses, functions, instrument identity (JSON)
+* `/values`: float32 `[N, channels]`, calibrated, NaN for overload/invalid
+* `/raw`: float32 `[N, channels]`, the same readings before calibration
+* attributes: channel names, units, raw units, addresses, functions,
+  instrument identity (JSON), calibration in force (JSON: gain, offset and
+  name per channel, plus the whole calibration file)
+
+Changing a calibration or units starts a new file, so each file has one.
 
 ```python
 from phoros.storage import read_file

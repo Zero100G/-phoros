@@ -3,9 +3,14 @@
 File layout (one file per ``rotate_minutes``)::
 
     /time      float64 [N]      UNIX time, seconds
-    /values    float32 [N, C]   one column per channel (NaN = overload/invalid)
-    attrs:     channel_names, channel_units, channel_addresses,
-               channel_functions, instrument (JSON), created, phoros_version
+    /values    float32 [N, C]   one column per channel, calibrated (NaN = overload/invalid)
+    /raw       float32 [N, C]   the same readings before calibration
+    attrs:     channel_names, channel_labels (names shown on the dashboard), channel_units, channel_raw_units, channel_addresses,
+               channel_functions, instrument (JSON), calibration (JSON: per
+               channel active calibration name, gain, offset; and the whole
+               calibration document), created, phoros_version
+
+A change of calibration or units starts a new file, so each file has one.
 
 Files are written ``<prefix>_YYYYmmdd_HHMMSS.h5`` and kept open while
 recording; data is flushed every ``flush_seconds``. A file that is still open
@@ -48,6 +53,9 @@ class Hdf5Writer:
         self._opened_at = 0.0
         self.path: Path | None = None
         self.instrument: dict = {}
+        self.units: list[str] | None = None  # None = configured units
+        self.labels: list[str] | None = None  # None = configured names
+        self.calibration: dict = {}
         self.rows_written = 0  # in current file
 
     # ------------------------------------------------------------ files
@@ -66,12 +74,16 @@ class Hdf5Writer:
         f = h5py.File(self.path, "w", libver="latest")
         chunk = 1024
         f.create_dataset("time", shape=(0,), maxshape=(None,), dtype="f8", chunks=(chunk,))
-        f.create_dataset(
-            "values", shape=(0, n), maxshape=(None, n), dtype="f4", chunks=(chunk, n),
-            fillvalue=np.nan,
-        )
+        for name in ("values", "raw"):
+            f.create_dataset(
+                name, shape=(0, n), maxshape=(None, n), dtype="f4", chunks=(chunk, n),
+                fillvalue=np.nan,
+            )
         f.attrs["channel_names"] = [c.name for c in self.channels]
-        f.attrs["channel_units"] = [c.units for c in self.channels]
+        f.attrs["channel_labels"] = list(self.labels or [c.name for c in self.channels])
+        f.attrs["channel_units"] = list(self.units or [c.units for c in self.channels])
+        f.attrs["channel_raw_units"] = [c.units for c in self.channels]
+        f.attrs["calibration"] = json.dumps(self.calibration)
         f.attrs["channel_addresses"] = [c.address for c in self.channels]
         f.attrs["channel_functions"] = [c.function for c in self.channels]
         f.attrs["instrument"] = json.dumps(self.instrument)
@@ -97,8 +109,8 @@ class Hdf5Writer:
         return self._file is not None
 
     # ------------------------------------------------------------ data
-    def write(self, t: np.ndarray, v: np.ndarray) -> None:
-        """Append a block of rows, rotating files when due."""
+    def write(self, t: np.ndarray, v: np.ndarray, raw: np.ndarray | None = None) -> None:
+        """Append a block of rows, rotating files when due. ``raw`` defaults to ``v``."""
         if not len(t):
             return
         now = float(t[-1])
@@ -111,8 +123,10 @@ class Hdf5Writer:
         n1 = n0 + len(t)
         f["time"].resize((n1,))
         f["values"].resize((n1, v.shape[1]))
+        f["raw"].resize((n1, v.shape[1]))
         f["time"][n0:n1] = t
         f["values"][n0:n1] = v.astype(np.float32)
+        f["raw"][n0:n1] = (v if raw is None else raw).astype(np.float32)
         f.flush()
         self.rows_written += len(t)
 
@@ -161,7 +175,10 @@ def read_file(path: str | Path) -> dict:
         return {
             "time": f["time"][:],
             "values": f["values"][:],
+            "raw": f["raw"][:] if "raw" in f else f["values"][:],
             "channel_names": [str(s) for s in f.attrs["channel_names"]],
             "channel_units": [str(s) for s in f.attrs["channel_units"]],
+            "channel_labels": [str(s) for s in f.attrs.get("channel_labels", f.attrs["channel_names"])],
+            "calibration": json.loads(f.attrs.get("calibration", "{}")),
             "instrument": json.loads(f.attrs["instrument"]),
         }

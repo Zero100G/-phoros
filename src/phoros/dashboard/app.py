@@ -3,6 +3,9 @@
 A pure viewer: it polls the logger's local API and never touches the DAQ, so
 closing the browser or stopping this process has no effect on logging.
 
+Two pages: Live (``/``) and Calibration (``/calibration``, see
+``calibration_page.py``).
+
 Run: ``phoros-dashboard --config config.toml`` then open http://127.0.0.1:8050
 """
 
@@ -19,6 +22,7 @@ from plotly.subplots import make_subplots
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 from ..config import Config, load
+from . import calibration_page
 
 # Categorical slots, fixed order: a channel keeps its colour whatever is shown.
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -59,6 +63,10 @@ table.files { border-collapse:collapse; width:100%; font-size:13px; }
 table.files th, table.files td { text-align:left; padding:4px 8px; border-bottom:1px solid #eee; }
 table.files td.num { text-align:right; font-variant-numeric: tabular-nums; }
 .err { color:#d03030; font-size:13px; }
+.nav { display:flex; gap:4px; margin-left:auto; }
+.nav a { padding:6px 12px; border-radius:6px; color:#191919; text-decoration:none; font-size:14px; font-weight:500; }
+.nav a:hover { background:#ececea; }
+.nav a.on { background:#191919; color:#fff; }
 """
 
 
@@ -102,17 +110,7 @@ def create_app(cfg: Config) -> Dash:
     names = [c.name for c in cfg.channels]
     colors = {n: SERIES[i % len(SERIES)] for i, n in enumerate(names)}
 
-    app = Dash(__name__, title="phoros DAQ", update_title=None)
-    app.index_string = app.index_string.replace("</head>", f"<style>{CSS}</style></head>")
-
-    app.layout = html.Div(className="wrap", children=[
-        html.Div(className="top", children=[
-            html.H1("phoros DAQ logger"),
-            html.Span(id="conn-pill"),
-            html.Span(id="rec-pill"),
-            html.Button("…", id="rec-btn", className="rec", n_clicks=0),
-        ]),
-        html.Div(id="meta", className="meta"),
+    live_page = [
         html.Div(id="cards", className="cards"),
         html.Div(className="panel", children=[
             html.Div(className="controls", children=[
@@ -138,10 +136,45 @@ def create_app(cfg: Config) -> Dash:
             html.Strong("Recorded files"),
             html.Div(id="files"),
         ]),
+    ]
+
+    app = Dash(__name__, title="phoros DAQ", update_title=None)
+    css = CSS + calibration_page.CSS
+    app.index_string = app.index_string.replace("</head>", f"<style>{css}</style></head>")
+
+    app.layout = html.Div(className="wrap", children=[
+        dcc.Location(id="url"),
+        html.Div(className="top", children=[
+            html.H1("phoros DAQ logger"),
+            html.Span(id="conn-pill"),
+            html.Span(id="rec-pill"),
+            html.Button("…", id="rec-btn", className="rec", n_clicks=0),
+            html.Nav(className="nav", children=[
+                dcc.Link("Live", href="/", id="nav-live"),
+                dcc.Link("Calibration", href="/calibration", id="nav-cal"),
+            ]),
+        ]),
+        html.Div(id="meta", className="meta"),
+        # Both pages stay in the page; only one is shown.
+        html.Div(id="page-cal", style={"display": "none"}, children=calibration_page.layout(cfg)),
+        html.Div(id="page-live", children=live_page),
         dcc.Interval(id="tick", interval=cfg.dashboard.refresh_ms),
         dcc.Interval(id="slow-tick", interval=10_000),
         dcc.Store(id="status"),
     ])
+
+    calibration_page.register(app, cfg, base)
+
+    @app.callback(
+        Output("page-live", "style"), Output("page-cal", "style"),
+        Output("nav-live", "className"), Output("nav-cal", "className"),
+        Input("url", "pathname"),
+    )
+    def route(path):
+        cal = (path or "").rstrip("/").endswith("/calibration")
+        hide, show = {"display": "none"}, {}
+        return (hide, show, "", "on") if cal else (show, hide, "on", "")
+
 
     @app.callback(Output("status", "data"), Input("tick", "n_intervals"))
     def poll_status(_):
@@ -186,41 +219,63 @@ def create_app(cfg: Config) -> Dash:
             when = datetime.fromtimestamp(st["last_error_time"]).strftime("%H:%M:%S")
             lines.append(html.Div(f"Last error ({when}): {st['last_error']}", className="err"))
         fresh = age is not None and age < max(5.0, 3.0 / st["sample_rate_hz"])
-        return conn, rec, btn, lines, _cards(st["latest_values"] if fresh else None)
+        return conn, rec, btn, lines, _cards(st["latest_values"] if fresh else None, _units(st), _labels(st))
 
-    def _cards(values):
+    def _units(st) -> dict[str, str]:
+        """Channel units: calibrated units from the logger, else the config's."""
+        units = {c.name: c.units for c in cfg.channels}
+        for ch in (st or {}).get("channels") or []:
+            if ch.get("name") in units and ch.get("units"):
+                units[ch["name"]] = ch["units"]
+        return units
+
+    def _labels(st) -> dict[str, str]:
+        """Channel names as shown: the name set on the Calibration page, else the config's."""
+        shown = {n: n for n in names}
+        for ch in (st or {}).get("channels") or []:
+            if ch.get("name") in shown and ch.get("label"):
+                shown[ch["name"]] = ch["label"]
+        return shown
+
+    def _cards(values, units=None, shown=None):
+        units = units or _units(None)
+        shown = shown or _labels(None)
         out = []
         for i, c in enumerate(cfg.channels):
             v = values[i] if values else None
             out.append(html.Div(className="card", children=[
                 html.Div(className="name", children=[
                     html.Span(className="swatch", style={"background": colors[c.name]}),
-                    f"{c.name} · {c.address}",
+                    f"{shown[c.name]} · {c.address}",
                 ]),
-                html.Div(className="value", children=[_fmt(v), html.Span(c.units, className="unit")]),
+                html.Div(className="value", children=[_fmt(v), html.Span(units[c.name], className="unit")]),
             ]))
         return out
 
     @app.callback(
         Output("graph", "figure"),
         Input("tick", "n_intervals"), Input("chan-select", "value"), Input("window", "value"),
+        State("status", "data"), State("url", "pathname"),
     )
-    def render_graph(_, selected, window):
+    def render_graph(_, selected, window, st, path):
+        if (path or "").rstrip("/").endswith("/calibration"):
+            return no_update  # hidden: don't poll for it
         try:
             data = _get(base, f"/data?seconds={window}")
         except (urllib.error.URLError, OSError, ValueError):
             data = {"time": [], "channels": {}}
         t = [datetime.fromtimestamp(x) for x in data["time"]]
-        units = {c.name: c.units for c in cfg.channels}
+        units = _units(st)
+        label = _labels(st)
         shown = [n for n in names if n in (selected or [])]  # config order: colours never shift
         # One y-axis per unit: volts and degC never share a scale.
         groups = list(dict.fromkeys(units[n] for n in shown)) or [""]
         fig = make_subplots(rows=len(groups), cols=1, shared_xaxes=True, vertical_spacing=0.06)
         for name in shown:
             fig.add_trace(go.Scatter(
-                x=t, y=data["channels"].get(name, []), name=f"{name} [{units[name]}]",
+                x=t, y=data["channels"].get(name, []), name=f"{label[name]} [{units[name]}]",
                 mode="lines", line={"width": 2, "color": colors[name]},
-                hovertemplate="%{y:.6g} " + units[name] + "<extra>" + name + "</extra>",
+                hovertemplate="%{y:.6g} " + units[name] + "<extra>" + label[name] + "</extra>",
             ), row=groups.index(units[name]) + 1, col=1)
         for i, unit in enumerate(groups, start=1):
             fig.update_yaxes(title_text=unit, gridcolor="#eeeeee", zeroline=False, row=i, col=1)
@@ -234,6 +289,14 @@ def create_app(cfg: Config) -> Dash:
             legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 0},
         )
         return fig
+
+    @app.callback(
+        Output("chan-select", "options"),
+        Input("status", "data"), State("chan-select", "options"),
+    )
+    def channel_options(st, current):
+        opts = [{"label": v, "value": k} for k, v in _labels(st).items()]
+        return no_update if opts == current else opts
 
     @app.callback(Output("files", "children"), Input("slow-tick", "n_intervals"))
     def render_files(_):

@@ -24,6 +24,7 @@ from .base import (
     DaqError,
     InstrumentInfo,
     ModuleInfo,
+    function_units,
 )
 
 log = logging.getLogger(__name__)
@@ -114,7 +115,48 @@ def conf_commands(ch: ChannelConfig, nplc: float) -> list[str]:
     return cmds
 
 
+# VERIFY: the 34970A allows 3 characters for the Mx+B unit label; the DAQ970A
+# guide may allow more. Longer labels are cut to this length on the DAQ only
+# (the dashboard and the HDF5 files keep the full label).
+SCALE_UNIT_MAX = 3
+
+
+def scpi_units(units: str) -> str:
+    """Unit label safe to send in a quoted SCPI string."""
+    text = units.replace("°", "").replace('"', "").replace("'", "")
+    if text.lower() in ("degc", "degf"):
+        text = text[-1].upper()
+    return text.encode("ascii", "ignore").decode()[:SCALE_UNIT_MAX]
+
+
+def scaling_commands(address: str, gain: float, offset: float, units: str) -> list[str]:
+    """Mx+B scaling for one channel: reading = gain * measurement + offset.
+
+    VERIFY: command names and the sign of the offset follow the 34970A
+    ("Scaled Reading = Gain x Measurement + Offset"). Check on the DAQ970A
+    that a channel with gain 2, offset 1 reads 2*x + 1, not 2*x - 1 or
+    2*(x - 1). ``phoros-probe --check-scaling`` does exactly that.
+    """
+    at = f"(@{address})"
+    return [
+        f"CALC:SCAL:GAIN {gain:.10G},{at}",
+        f"CALC:SCAL:OFFS {offset:.10G},{at}",
+        f'CALC:SCAL:UNIT "{scpi_units(units)}",{at}',
+        f"CALC:SCAL:STAT ON,{at}",
+    ]
+
+
+def clear_scaling_commands(address: str) -> list[str]:
+    return [f"CALC:SCAL:STAT OFF,(@{address})"]
+
+
+def _unquote(text: str) -> str:
+    return text.strip().strip('"').strip()
+
+
 class Daq970aDriver(DaqDriver):
+    supports_scaling = True
+
     def __init__(self, cfg: DriverConfig):
         super().__init__(cfg)
         self._rm = None
@@ -222,6 +264,41 @@ class Daq970aDriver(DaqDriver):
         # all channels; with NPLC 1 and 5 channels expect ~0.1-0.2 s per call.
         vals = parse_readings(self._query("READ?"), len(self._order))
         return vals[self._order]
+
+    # ------------------------------------------------------------ units/scaling
+    def read_channel_setup(self, ch: ChannelConfig) -> dict:
+        at = f"(@{ch.address})"
+        # VERIFY: per-channel queries take a channel list and answer one value
+        # (e.g. SENS:FUNC? (@101) -> "VOLT" or "VOLT:DC").
+        func = _unquote(self._query(f"SENS:FUNC? {at}")).upper()
+        temp = ""
+        if func.startswith("TEMP"):
+            temp = _unquote(self._query(f"UNIT:TEMP? {at}")).upper()
+        state = _unquote(self._query(f"CALC:SCAL:STAT? {at}")) in ("1", "ON")
+        gain = float(self._query(f"CALC:SCAL:GAIN? {at}"))
+        offset = float(self._query(f"CALC:SCAL:OFFS? {at}"))
+        units = _unquote(self._query(f"CALC:SCAL:UNIT? {at}"))
+        errors = self.drain_errors()
+        if errors:
+            raise DaqError(f"{ch.name}: instrument rejected a query: " + "; ".join(errors))
+        return {
+            "function": func,
+            "units": function_units(func, temp or "C"),
+            "scaling": {"state": state, "gain": gain, "offset": offset, "units": units},
+        }
+
+    def set_scaling(self, ch: ChannelConfig, gain: float, offset: float, units: str) -> None:
+        self._send_checked(scaling_commands(ch.address, gain, offset, units), ch)
+
+    def clear_scaling(self, ch: ChannelConfig) -> None:
+        self._send_checked(clear_scaling_commands(ch.address), ch)
+
+    def _send_checked(self, cmds: list[str], ch: ChannelConfig) -> None:
+        for cmd in cmds:
+            self._write(cmd)
+        errors = self.drain_errors()
+        if errors:
+            raise DaqError(f"{ch.name}: instrument rejected scaling: " + "; ".join(errors))
 
     # ------------------------------------------------------------ io
     def _require(self):
