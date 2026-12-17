@@ -30,6 +30,20 @@ class DaqConfigError(DaqError):
     """
 
 
+_FUNCTION_UNITS = {
+    "VOLT": "V", "CURR": "A", "RES": "Ohm", "FRES": "Ohm", "FREQ": "Hz", "PER": "s",
+    "TEMP": "C", "DIOD": "V", "CAP": "F",
+}
+
+
+def function_units(function: str, temp_unit: str = "C") -> str:
+    """Unit of a raw measurement, from its SCPI function (``VOLT:DC`` -> ``V``)."""
+    head = function.strip().strip('"').upper().split(":")[0]
+    if head == "TEMP":
+        return temp_unit
+    return _FUNCTION_UNITS.get(head, "")
+
+
 @dataclass
 class ModuleInfo:
     slot: int
@@ -87,6 +101,28 @@ class DaqDriver(abc.ABC):
         Returns a float64 array, one value per channel, in configure() order.
         Overloads and invalid readings are NaN.
         """
+
+    # ------------------------------------------------------------ optional
+    # Channel units and on-instrument scaling (y = gain * x + offset). Drivers
+    # that cannot do this keep these defaults; the logger then applies
+    # calibrations in software only.
+    supports_scaling = False
+
+    def read_channel_setup(self, ch: ChannelConfig) -> dict:
+        """What the instrument reports for one channel: function, units, scaling.
+
+        Keys: ``function``, ``units`` (unit of the raw measurement) and, if
+        the instrument scales, ``scaling`` ({state, gain, offset, units}).
+        """
+        raise DaqError(f"{type(self).__name__} cannot read channel setup")
+
+    def set_scaling(self, ch: ChannelConfig, gain: float, offset: float, units: str) -> None:
+        """Make the instrument return ``gain * reading + offset`` in ``units`` for ``ch``."""
+        raise DaqError(f"{type(self).__name__} cannot scale on the instrument")
+
+    def clear_scaling(self, ch: ChannelConfig) -> None:
+        """Return raw readings for ``ch`` again."""
+        raise DaqError(f"{type(self).__name__} cannot scale on the instrument")
 
     def __enter__(self):
         self.connect()

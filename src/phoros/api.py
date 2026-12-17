@@ -2,8 +2,12 @@
 
 GET  /status              connection, recording and counters
 GET  /data?seconds=30     buffered scans: {"time": [...], "channels": {name: [...]}}
+GET  /data?seconds=30&raw=1  the same, raw (uncalibrated) readings
 GET  /files               HDF5 files on disk
 POST /recording           body {"enabled": true|false}
+GET  /calibration         calibration document (see calibration.py)
+PUT  /calibration         replace it (validated; 400 with the reason if invalid)
+GET  /channel_setup?name=CH1  units and scaling as the DAQ reports them
 
 Bound to 127.0.0.1 by default. It has no authentication, so only bind it to
 other interfaces on a trusted plant network.
@@ -19,6 +23,9 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+
+from .calibration import CalibrationError
+from .drivers import DaqError
 
 if TYPE_CHECKING:
     from .logger import LoggerService
@@ -74,7 +81,9 @@ class _Handler(BaseHTTPRequestHandler):
                 seconds = float(q.get("seconds", ["0"])[0]) or None
             except ValueError:
                 return self._send(400, {"error": "seconds must be a number"})
-            t, v = self.service.buffer.snapshot(seconds)
+            raw = q.get("raw", ["0"])[0] in ("1", "true")
+            buf = self.service.raw_buffer if raw else self.service.buffer
+            t, v = buf.snapshot(seconds)
             names = [c.name for c in self.service.cfg.channels]
             self._send(200, {
                 "time": [float(x) for x in t],
@@ -85,10 +94,37 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"files": [
                 {"name": f.path.name, "size": f.size, "mtime": f.mtime} for f in reversed(files)
             ]})
+        elif url.path == "/calibration":
+            self._send(200, self.service.cal.document())
+        elif url.path == "/channel_setup":
+            name = parse_qs(url.query).get("name", [""])[0]
+            try:
+                self._send(200, self.service.read_channel_setup(name))
+            except KeyError:
+                self._send(404, {"error": f"no channel {name!r}"})
+            except DaqError as exc:
+                self._send(503, {"error": str(exc)})
         else:
             self._send(404, {"error": "not found"})
 
+    def _body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def do_PUT(self):  # noqa: N802
+        if urlparse(self.path).path != "/calibration":
+            return self._send(404, {"error": "not found"})
+        try:
+            doc = self.service.set_calibration(self._body())
+        except (ValueError, CalibrationError) as exc:  # JSON errors are ValueErrors too
+            return self._send(400, {"error": str(exc)})
+        except OSError as exc:
+            return self._send(500, {"error": f"cannot save calibration file: {exc}"})
+        self._send(200, doc)
+
     def do_POST(self):  # noqa: N802
+        if urlparse(self.path).path == "/calibration":
+            return self.do_PUT()
         if urlparse(self.path).path != "/recording":
             return self._send(404, {"error": "not found"})
         try:

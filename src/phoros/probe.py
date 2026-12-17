@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", "-c")
     p.add_argument("--resource", help="override driver.resource (implies daq970a)")
     p.add_argument("--scans", type=int, default=5)
+    p.add_argument("--check-scaling", action="store_true",
+                   help="also test on-DAQ Mx+B scaling (gain 2, offset 1) on the first channel")
     p.add_argument("--debug", action="store_true")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.WARNING)
@@ -53,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
             vals = driver.read()
             dt = time.monotonic() - t0
             print(f"{dt*1000:7.0f}ms" + "".join(f"{v:14.6g}" for v in vals))
+        if args.check_scaling:
+            check_scaling(driver, cfg.channels[0])
         print("\nOK")
         return 0
     except DaqError as exc:
@@ -60,6 +64,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         driver.close()
+
+
+def check_scaling(driver, ch) -> None:
+    """Confirm the DAQ's Mx+B scaling reads gain * x + offset (the sign of offset)."""
+    print(f"\nScaling check on {ch.name} ({ch.address}):")
+    print("  setup:", driver.read_channel_setup(ch))
+    i = 0
+    raw = sum(driver.read()[i] for _ in range(3)) / 3
+    driver.set_scaling(ch, 2.0, 1.0, "tst")
+    print("  with scaling:", driver.read_channel_setup(ch))
+    scaled = sum(driver.read()[i] for _ in range(3)) / 3
+    driver.clear_scaling(ch)
+    print(f"  raw {raw:.6g}, scaled {scaled:.6g}")
+    for label, expect in (("2*x + 1", 2 * raw + 1), ("2*x - 1", 2 * raw - 1), ("2*(x - 1)", 2 * (raw - 1))):
+        print(f"  {label:<10} = {expect:.6g}{'   <-- matches' if abs(scaled - expect) < 0.05 + 0.01 * abs(expect) else ''}")
+    print("  Expected match: 2*x + 1. Anything else: report it so the driver can be fixed.")
 
 
 if __name__ == "__main__":

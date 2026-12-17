@@ -79,12 +79,24 @@ class DashboardConfig:
 
 
 @dataclass
+class CalibrationConfig:
+    # Channel calibrations and units overrides, edited on the dashboard's
+    # Calibration page. Created on first save.
+    file: str = "calibrations.json"
+    # Where the active calibration (y = M*x + c) is applied:
+    #   "logger": the DAQ returns raw readings and the logger scales them.
+    #   "daq":    the DAQ scales its own readings (DAQ970A Mx+B scaling).
+    apply: str = "logger"
+
+
+@dataclass
 class Config:
     driver: DriverConfig = field(default_factory=DriverConfig)
     acquisition: AcquisitionConfig = field(default_factory=AcquisitionConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     channels: list[ChannelConfig] = field(default_factory=list)
 
     @property
@@ -118,6 +130,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         storage=_build(StorageConfig, data.get("storage")),
         api=_build(ApiConfig, data.get("api")),
         dashboard=_build(DashboardConfig, data.get("dashboard")),
+        calibration=_build(CalibrationConfig, data.get("calibration")),
         channels=channels or default_channels(),
     )
     validate(cfg)
@@ -144,5 +157,7 @@ def validate(cfg: Config) -> None:
     names = [c.name for c in cfg.channels]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate channel names: {names}")
+    if cfg.calibration.apply not in ("logger", "daq"):
+        raise ValueError('calibration.apply must be "logger" or "daq"')
     if cfg.driver.type == "daq970a" and not cfg.driver.resource:
         raise ValueError("driver.resource is required for the daq970a driver")

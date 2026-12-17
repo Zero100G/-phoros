@@ -12,7 +12,7 @@ import time
 import numpy as np
 
 from ..config import ChannelConfig, DriverConfig
-from .base import DaqConnectionError, DaqDriver, InstrumentInfo, ModuleInfo
+from .base import DaqConnectionError, DaqDriver, InstrumentInfo, ModuleInfo, function_units
 
 
 class SimulatedDriver(DaqDriver):
@@ -24,6 +24,10 @@ class SimulatedDriver(DaqDriver):
         self._t0 = time.monotonic()
         self.fail_after: int | None = cfg.options.get("fail_after")
         self.refuse_connect: bool = bool(cfg.options.get("refuse_connect", False))
+        # On-instrument scaling, like the DAQ970A's Mx+B: address -> (gain, offset, units).
+        self.scaling: dict[str, tuple[float, float, str]] = {}
+
+    supports_scaling = True
 
     def connect(self) -> None:
         if self.refuse_connect:
@@ -47,6 +51,7 @@ class SimulatedDriver(DaqDriver):
     def configure(self, channels: list[ChannelConfig]) -> None:
         self._check()
         self.channels = list(channels)
+        self.scaling.clear()  # like *RST on the real instrument
 
     def read(self) -> np.ndarray:
         self._check()
@@ -65,7 +70,28 @@ class SimulatedDriver(DaqDriver):
                 base = (1.0 + i) * math.sin(2 * math.pi * t / (10.0 + 5 * i))
                 noise = 0.01
             out[i] = base + self._rng.normal(0, noise)
+            if ch.address in self.scaling:
+                gain, offset, _ = self.scaling[ch.address]
+                out[i] = gain * out[i] + offset
         return out
+
+    def read_channel_setup(self, ch: ChannelConfig) -> dict:
+        self._check()
+        temp = {"DEGC": "C", "C": "C", "DEGF": "F", "F": "F", "K": "K"}.get(ch.units.upper(), "C")
+        gain, offset, units = self.scaling.get(ch.address, (1.0, 0.0, ""))
+        return {
+            "function": ch.function.upper(),
+            "units": function_units(ch.function, temp),
+            "scaling": {"state": ch.address in self.scaling, "gain": gain, "offset": offset, "units": units},
+        }
+
+    def set_scaling(self, ch: ChannelConfig, gain: float, offset: float, units: str) -> None:
+        self._check()
+        self.scaling[ch.address] = (float(gain), float(offset), units)
+
+    def clear_scaling(self, ch: ChannelConfig) -> None:
+        self._check()
+        self.scaling.pop(ch.address, None)
 
     def _check(self) -> None:
         if not self._connected:

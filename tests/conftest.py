@@ -11,4 +11,5 @@ def cfg(tmp_path):
                         "reconnect_initial_s": 0.05, "reconnect_max_s": 0.2},
         "storage": {"directory": str(tmp_path / "data"), "flush_seconds": 0.1},
         "api": {"port": 0},
+        "calibration": {"file": str(tmp_path / "calibrations.json")},
     })

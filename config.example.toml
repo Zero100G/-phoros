@@ -36,6 +36,15 @@ host = "127.0.0.1"        # use "0.0.0.0" to view from other PCs on the network
 port = 8050
 refresh_ms = 1000
 
+[calibration]
+# Channel calibrations (y = M*x + c) and units, edited on the dashboard's
+# Calibration page or uploaded there as a file. Created on first save.
+file = "calibrations.json"
+# "logger": the DAQ sends raw readings and the logger applies the calibration.
+# "daq":    the calibration is sent to the DAQ970A (Mx+B scaling) and the DAQ
+#           returns calibrated readings. Not yet verified on real hardware.
+apply = "logger"
+
 # Five channels on the module in slot 1. "function" is the SCPI measurement:
 # VOLT:DC, VOLT:AC, RES, FRES, CURR:DC, CURR:AC, FREQ, TEMP.
 # For TEMP set options, e.g. { transducer = "TC", type = "K" }.
